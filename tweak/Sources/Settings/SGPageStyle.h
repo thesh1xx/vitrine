@@ -22,10 +22,11 @@ BOOL SGAccessibilityTextSize(void);   // an accessibility size, where a row's va
 // layout returns the y under the text; the height is the same text measured at the same width.
 CGFloat SGSliderTextHeight(NSString *title, NSString *subtitle, CGFloat width);
 CGFloat SGLayOutSliderText(UILabel *title, UILabel *value, UILabel *subtitle, CGFloat x, CGFloat y, CGFloat width);
-// Takes the 13pt title font off Spotify's own settings list, once, for the Mod Settings row the mod adds to it
-// (App/ModSettings.x), which reads as one of Spotify's rows; SGSpotifyListFont hands it out.
-void SGAdoptFonts(UIView *list, UIView *exclude);
-UIFont *SGSpotifyListFont(void);
+// Takes the rows' title font off Spotify's own settings list or side drawer, once for each, for the Mod Settings row
+// the mod adds to it (App/ModSettings.x), which reads as one of Spotify's rows; SGSpotifyListFont hands it out. YES
+// on the call that found it.
+BOOL SGAdoptFonts(UIView *list, UIView *exclude, BOOL drawer);
+UIFont *SGSpotifyListFont(BOOL drawer);
 
 UIImageView *SGSymbolView(NSString *name, CGFloat size, UIImageSymbolWeight weight, CGFloat box);
 // A white symbol on a rounded square of `color`, the leading icon of a row; SGTileImage's square is gray.
@@ -45,6 +46,8 @@ CGFloat SGSectionHeaderHeight(void);   // grows with the header's text
 extern const CGFloat SGSectionGap;   // above a section with no header, so its card does not touch the one before
 void SGFillCell(UITableViewCell *cell, NSString *title, NSString *subtitle, UIColor *color, NSString *symbolName);
 UIView *SGSectionHeader(UITableView *table, NSString *title);
+// SGSectionHeader for a title in the app language already (put together from SGL'd parts): not looked up again.
+UIView *SGSectionHeaderAsIs(UITableView *table, NSString *title);
 UIView *SGSectionFooter(UITableView *table, NSString *text);
 CGFloat SGSectionFooterHeight(UITableView *table, NSString *text);
 UITableViewCell *SGDequeueCell(UITableView *table, NSString *identifier);
@@ -53,3 +56,18 @@ void SGOpenURL(NSString *url);
 extern NSString *const SGRepoURL;
 // The controller on top of the key window, through whatever is presented over it.
 UIViewController *SGTopController(void);
+// "Restart Spotify" with `message`, Later and Restart now: for a switch that only takes effect at launch and changes
+// enough of the app that it should not be left half in the old state.
+void SGOfferRestart(NSString *message);
+
+// A controller of the mod that stands in for a UIAlertController (Redesigned/Kit/SGRAlertScreen.h) adopts this,
+// so the places that wait for an alert to go (the tour, What's new, the update notice) and the ones that leave an
+// alert alone (the ⋯ menu's takeover) see it as one.
+@protocol SGAlertScreen <NSObject>
+@end
+// Whether `controller` is a system alert or action sheet, or the mod's stand-in for one.
+BOOL SGIsAlertController(UIViewController *controller);
+
+// `panel` as a dark popover from `from`, at its preferredContentSize, a popover on iPhone too. Picked from a
+// system menu, which is still going away, it waits for the menu.
+void SGPresentPopover(UIViewController *panel, UIView *from);

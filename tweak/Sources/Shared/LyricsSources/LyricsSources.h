@@ -129,6 +129,11 @@ void SGLyricsGetJSON(NSURL *url, NSDictionary<NSString *, NSString *> *headers, 
 // body says why. response is nil when the request never got an answer.
 void SGLyricsGetJSONReply(NSURL *url, NSDictionary<NSString *, NSString *> *headers, void (^done)(id root, NSHTTPURLResponse *response));
 void SGLyricsGetText(NSURL *url, void (^done)(NSString *text));
+// The same two with a `parse` that reads the reply on the session's queue, so a TTML or an embed page is
+// read off the main queue; `done` gets what it returns, on the main queue. `parse` must touch no state of
+// the main queue's.
+void SGLyricsGetJSONThen(NSURL *url, NSDictionary<NSString *, NSString *> *headers, id (^parse)(id root), void (^done)(id parsed));
+void SGLyricsGetTextThen(NSURL *url, id (^parse)(NSString *text), void (^done)(id parsed));
 // For the one source that is asked a question rather than sent to an address. body is anything
 // NSJSONSerialization writes; nothing is sent at all when it is not.
 void SGLyricsPostJSON(NSURL *url, NSDictionary<NSString *, NSString *> *headers, id body, void (^done)(id root));
@@ -142,9 +147,6 @@ BOOL SGLyricsReplyFailed(NSURLResponse *response, NSError *error);
 // line's translation and pronunciation added where the head has them; nil when the document holds no
 // line the page could show.
 NSArray<SGKaraokeLine *> *SGTTMLLines(NSString *xml);
-// The letters and digits of a text alone, lowercased: a pronunciation or a translation equal to its
-// line's this way reads the same as the line and is left out.
-NSString *SGLyricsBareText(NSString *text);
 // A line's pronunciation: timed `words` where the source has them, else `plain` estimated across the
 // line's own time; nil when it has neither or reads the same as `of`.
 SGKaraokeLine *SGLyricsPronunciation(NSArray<SGKaraokeWord *> *words, NSString *plain, SGKaraokeLine *of);
@@ -197,6 +199,9 @@ NSArray<SGKaraokeLine *> *SGLyricsPieceLines(NSString *body, BOOL krc);
 NSString *SGLyricsMatchKey(NSString *text);
 NSString *SGLyricsLeadArtist(NSString *artist);
 BOOL SGLyricsSameArtist(NSString *credited, NSString *artist);
+// Whether the track's artist is in a to z and the credited name in another script ("JJ Lin", 林俊杰), so they
+// cannot be compared. SGLyricsSameArtist takes such a pair as the same; the caller has the title and length decide.
+BOOL SGLyricsOtherScript(NSString *credited, NSString *artist);
 // What the two catalogs are asked as: a browser.
 #define SGLyricsBrowserAgent @"Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 // KuGou.m. A download's base64 content as lines, nil when it is not KRC or holds no timed line.
@@ -243,6 +248,12 @@ NSString *SGLyricsChosenSource(NSString *trackID);
 // Every source in the order is asked for the track at once, the answers kept for the last few tracks, and
 // `done` gets the ones with lines, by key, when all have answered or `wait` has passed.
 void SGLyricsOffers(NSString *trackID, NSTimeInterval wait, void (^done)(NSDictionary<NSString *, SGLyricsResult *> *offers));
+// The same asks started, with no answer awaited.
+void SGLyricsAskOffers(NSString *trackID);
+// What they have answered, asking nothing: the sources with lines so far, and in `asking` the keys still out.
+NSDictionary<NSString *, SGLyricsResult *> *SGLyricsOffersSoFar(NSString *trackID, NSArray<NSString *> **asking);
+// Posted on the main queue (object the track's id) each time one of those sources answers.
+extern NSNotificationName const SGLyricsOffersDidChangeNotification;
 // Makes the offer of `key` the track's lyrics now, everywhere they show, and posts
 // SGLyricsSourceChosenNotification (object the track's id) once its lines are kept.
 void SGLyricsChooseSource(NSString *trackID, NSString *key);
@@ -262,3 +273,18 @@ void SGLyricsKeepChosen(NSString *trackID, SGLyricsResult *result);
 // The walk's kept answer for the track: a result, NSNull for none, nil when not kept; and that put back.
 id SGLyricsKeptAnswer(NSString *trackID);
 void SGLyricsRestoreKept(NSString *trackID, id kept);
+// Forgets everything kept for the track, its pick, its saved lyrics and the sources' own answers, and asks for
+// its lyrics as on a first play, for the "Fetch Lyrics Again" of the player's ⋯. Main queue.
+void SGLyricsFetchAgain(NSString *trackID);
+void SGMusixmatchForget(NSString *trackID);
+void SGSpicyLyricsForget(NSString *trackID);
+
+// LyricsCache.m. The walk's answers on disk, a file a track, read under the `order` they were saved under
+// (another order's file is no answer). `done` is called on the main queue, with nil for none and `expired`
+// when the lyrics are due to be asked for again. A nil track deletes every file. Only Spotify's own ids
+// are kept: a local file's read gives nil and its save does nothing.
+void SGLyricsCacheRead(NSString *trackID, NSString *order, void (^done)(SGLyricsResult *result, BOOL expired));
+void SGLyricsCacheSave(NSString *trackID, NSString *order, SGLyricsResult *result);
+void SGLyricsCacheDelete(NSString *trackID);
+// The Lyrics page's row: how many songs are saved and their size, and a tap that deletes them.
+SGModRow *SGSavedLyricsRow(void);

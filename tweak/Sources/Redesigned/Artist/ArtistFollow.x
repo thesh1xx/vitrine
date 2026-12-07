@@ -1,7 +1,10 @@
 // Whether the user follows the page's artist, read from Spotify's collection state (following saves the
 // artist to the collection) rather than the Follow button, whose only state is its localized title.
 // The provider is the one Spotify's own code uses, kept weakly.
+#import <os/lock.h>
 #import "Core/SGCore.h"
+#import "Shared/Player/PlayerState.h"
+#import "Redesigned/Kit/SGRPhotoPick.h"
 #import "Artist.h"
 
 @protocol SGRCollectionState <NSObject>
@@ -15,29 +18,35 @@
 @end
 
 static __weak id sg_provider;
+// Guards sg_provider and keepProvider's `logged`; a lock of this file's own, so Spotify's threads binding rows
+// never queue behind another file's.
+static os_unfair_lock sg_providerLock = OS_UNFAIR_LOCK_INIT;
 
 // Called from wherever Spotify reaches for its provider, any thread.
 static void keepProvider(id provider) {
     if (!provider || ![provider respondsToSelector:@selector(subscribeCollectionStateForURL:completion:)]) return;
+    // Nearly every call brings the provider already kept; a weak load is atomic, and the lock below decides.
+    if (provider == sg_provider) return;
     static NSMutableSet<NSString *> *logged;
-    @synchronized (NSObject.class) {
-        if (provider == sg_provider) return;
+    NSString *name = nil;
+    os_unfair_lock_lock(&sg_providerLock);
+    if (provider != sg_provider) {
         sg_provider = provider;
         if (!logged) logged = [NSMutableSet set];
-        NSString *name = NSStringFromClass([provider class]);
-        if ([logged containsObject:name]) return;
-        [logged addObject:name];
+        name = NSStringFromClass([provider class]);
+        if ([logged containsObject:name]) name = nil;
+        else [logged addObject:name];
     }
-    SGLog(@"redesign artist: collection state from %@", NSStringFromClass([provider class]));
+    os_unfair_lock_unlock(&sg_providerLock);
+    if (name) SGLog(@"redesign artist: collection state from %@", name);
 }
 
 static __weak id sg_platform;
 
 static id currentProvider(void) {
-    id provider;
-    @synchronized (NSObject.class) {
-        provider = sg_provider;
-    }
+    os_unfair_lock_lock(&sg_providerLock);
+    id provider = sg_provider;
+    os_unfair_lock_unlock(&sg_providerLock);
     if (!provider && [sg_platform respondsToSelector:@selector(stateProvider)]) {
         provider = [sg_platform performSelector:@selector(stateProvider)];
         keepProvider(provider);
@@ -162,6 +171,35 @@ static NSURL *artistURI(UIView *page, NSString *moreIdentifier) {
     NSCharacterSet *base62 = [NSCharacterSet alphanumericCharacterSet].invertedSet;
     if (identifier.length != 22 || [identifier rangeOfCharacterFromSet:base62].location != NSNotFound) return nil;
     return [NSURL URLWithString:[@"spotify:artist:" stringByAppendingString:identifier]];
+}
+
+NSURL *SGRArtistURI(UIView *page, NSString *moreIdentifier) {
+    SGRFollowWatch *watch = objc_getAssociatedObject(page, &kWatchKey);
+    return watch.uri ?: artistURI(page, moreIdentifier);
+}
+// Whether the player is playing, not paused, in this artist's context: the state Spotify's own play button draws as
+// Pause (the context is logged once, so a different one shows).
+BOOL SGRArtistPlaying(UIView *page, NSString *moreIdentifier) {
+    SPTPlayerState *state = SGPlayerState();
+    NSString *artist = SGRArtistURI(page, moreIdentifier).absoluteString;
+    if (!state || !artist) return NO;
+    NSString *context = SGURIString(state.contextURI);
+    // The header's play starts the artist's popular tracks, a list named for the artist
+    // (spotify:list:popular-release-segments-main-roles:artist_<id> on 9.1.78), or the artist itself. Not any context
+    // that ends in the id: the artist's radio does too, and a tap on Pause there would start the top tracks.
+    NSString *artistID = [artist componentsSeparatedByString:@":"].lastObject;
+    BOOL ours = [context isEqualToString:artist] || [context hasSuffix:[@"artist_" stringByAppendingString:artistID]];
+    BOOL playing = state.isPlaying && !state.isPaused && artistID.length && ours;
+    static NSString *loggedContext;
+    if (state.isPlaying && !state.isPaused && ![context isEqualToString:loggedContext]) {
+        loggedContext = context;
+        SGLog(@"redesign artist: playing context %@, this page's artist %@ -> %@", context, artist, playing ? @"pause" : @"play");
+    }
+    return playing;
+}
+NSString *SGRArtistID(UIView *page, NSString *moreIdentifier) {
+    NSString *uri = artistURI(page, moreIdentifier).absoluteString;
+    return SGRPlainID([uri substringFromIndex:@"spotify:artist:".length]);
 }
 
 static void subscribe(SGRFollowWatch *watch, id provider) {

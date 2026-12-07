@@ -13,8 +13,8 @@
 // Reading the lines is how Sing knows the page shows ("the lines" in its log are these two, not the lyrics' lines):
 // at As sung with Spatial voice off, where Sing otherwise rests, it separates the playing song while they are read,
 // so the lines move and the slider and the three stops are heard at once, and rests again a second after the last
-// read. The timer stops with the page off screen (popped, or covered by another page) and reads nothing while
-// Spotify is in the background. At any other level Sing separates whether the page shows or not. Every other gate
+// read. The timer stops with the page off screen (popped, or covered by another page) and while Spotify is in the
+// background. At any other level Sing separates whether the page shows or not. Every other gate
 // (the switch, the model, the heat, memory, Runs on, the model kept a minute after resting) stays Sing.x's.
 //
 // Threading: main thread.
@@ -56,7 +56,7 @@ static CGFloat height(float rms) {
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
     // Glass over the card's flat gray shows little of itself, so a light wash gives the track its shape.
-    UIVisualEffectView *glass = SGGlassFor(self, @selector(initWithFrame:));
+    UIView *glass = SGGlassFor(self, @selector(initWithFrame:));
     glass.userInteractionEnabled = NO;
     self.backgroundColor = [UIColor colorWithWhite:1 alpha:0.1];
     _fill = [UIView new];
@@ -72,7 +72,7 @@ static CGFloat height(float rms) {
     self.clipsToBounds = YES;
     _feedback = [UISelectionFeedbackGenerator new];
     self.isAccessibilityElement = YES;
-    self.accessibilityLabel = @"Vocals";
+    self.accessibilityLabel = SGL(@"Vocals");
     self.accessibilityTraits = UIAccessibilityTraitAdjustable;
     return self;
 }
@@ -218,6 +218,7 @@ static CGFloat height(float rms) {
     _play = [UIButton buttonWithType:UIButtonTypeSystem];
     _play.tintColor = UIColor.whiteColor;
     SGGlassFor(_play, @selector(addSubview:)).userInteractionEnabled = NO;
+    SGGlassInteractive(_play, SGGlassFor(_play, @selector(addSubview:)));
     _play.backgroundColor = [UIColor colorWithWhite:1 alpha:0.1];
     _play.layer.cornerRadius = 24;
     [_play addTarget:self action:@selector(playTapped) forControlEvents:UIControlEventTouchUpInside];
@@ -227,7 +228,7 @@ static CGFloat height(float rms) {
     [_column addTarget:self action:@selector(levelMoved) forControlEvents:UIControlEventValueChanged];
     [_card addSubview:_column];
 
-    _stops = [[UISegmentedControl alloc] initWithItems:@[@"Sing along", @"Original", @"Vocals only"]];
+    _stops = [[UISegmentedControl alloc] initWithItems:@[SGL(@"Sing along"), SGL(@"Original"), SGL(@"Vocals only")]];
     [_stops addTarget:self action:@selector(stopPicked) forControlEvents:UIControlEventValueChanged];
     [self addSubview:_stops];
 
@@ -237,8 +238,17 @@ static CGFloat height(float rms) {
     _card.accessibilityElements = @[_song, _play, _column];
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(stateTapped:)];
     [_card addGestureRecognizer:tap];
+    // Spotify in the background plays on, and tick reads nothing there: the timer goes with the app and comes back with it.
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserver:self selector:@selector(stopTimer) name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [center addObserver:self selector:@selector(startTimer) name:UIApplicationWillEnterForegroundNotification object:nil];
     [self refresh];
     return self;
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    [_timer invalidate];
 }
 
 - (CGSize)sizeThatFits:(CGSize)size {
@@ -272,15 +282,25 @@ static CGFloat height(float rms) {
 
 - (void)didMoveToWindow {
     [super didMoveToWindow];
-    [_timer invalidate];
-    _timer = nil;
+    [self stopTimer];
     if (!self.window) return;
+    // Pushed while in the background, the timer waits for WillEnterForeground.
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateBackground) [self startTimer];
+    _track = nil;
+    [self refresh];
+}
+
+- (void)startTimer {
+    if (_timer || !self.window) return;
     __weak typeof(self) weakSelf = self;
     // In the common modes, so the lines go on while the page is scrolled.
     _timer = [NSTimer timerWithTimeInterval:kPoll repeats:YES block:^(NSTimer *timer) { [weakSelf tick]; }];
     [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
-    _track = nil;
-    [self refresh];
+}
+
+- (void)stopTimer {
+    [_timer invalidate];
+    _timer = nil;
 }
 
 #pragma mark - what it shows
@@ -292,15 +312,15 @@ static CGFloat height(float rms) {
         _track = player.track;
         _shown = SGShownTrackNow();
     }
-    NSString *title = _shown.title ?: @"Not Playing";
-    NSString *artist = _shown ? _shown.artist ?: @"" : @"Play a song to hear Karaoke";
+    NSString *title = _shown.title ?: SGL(@"Not Playing");
+    NSString *artist = _shown ? _shown.artist ?: @"" : SGL(@"Play a song to hear Karaoke");
     _title.text = title;
     _artist.text = artist;
     SGSingState state = SGSingCurrentState();
     NSString *words = SGSingStatusText();
     float stored = SGSingLevel();
     if (state == SGSingStateSinging) {
-        words = stored > 0.001 && stored < 0.999 ? [NSString stringWithFormat:@"%@ · vocals at %@", words, SGSingLevelText(stored)]
+        words = stored > 0.001 && stored < 0.999 ? [NSString stringWithFormat:SGL(@"%@ · vocals at %@"), words, SGSingLevelText(stored)]
                                                  : [NSString stringWithFormat:@"%@ · %@", words, SGSingLevelText(stored)];
     }
     if (SGSingStatusDetail()) words = [words stringByAppendingString:@"  ⓘ"];
@@ -315,7 +335,7 @@ static CGFloat height(float rms) {
         [_play setImage:glyph forState:UIControlStateNormal];
     }
     _play.enabled = player != nil;
-    _play.accessibilityLabel = playing ? @"Pause" : @"Play";
+    _play.accessibilityLabel = SGL(playing ? @"Pause" : @"Play");
 
     if (!_column.tracking) _column.level = SGSingLevel();
     float level = _column.level;
@@ -323,14 +343,15 @@ static CGFloat height(float rms) {
     if (_stops.selectedSegmentIndex != stop) _stops.selectedSegmentIndex = stop;
 
     _song.accessibilityLabel = _shown.artist.length ? [NSString stringWithFormat:@"%@, %@", title, artist] : title;
-    _song.accessibilityValue = [NSString stringWithFormat:@"Karaoke: %@. Vocals: %@", SGSingStatusText(), SGSingLevelText(level)];
-    _song.accessibilityHint = SGSingStatusDetail() ? @"Double-tap for more about Karaoke's state." : nil;
+    _song.accessibilityValue = [NSString stringWithFormat:SGL(@"Karaoke: %@. Vocals: %@"), SGSingStatusText(), SGSingLevelText(level)];
+    _song.accessibilityHint = SGSingStatusDetail() ? SGL(@"Double-tap for more about Karaoke's state.") : nil;
     _song.accessibilityTraits = SGSingStatusDetail() ? UIAccessibilityTraitButton : UIAccessibilityTraitStaticText;
     _song.accessibilityFrameInContainerSpace = CGRectMake(0, 0, CGRectGetMinX(_column.frame), CGRectGetMinY(_play.frame));
 }
 
 - (void)tick {
-    // Spotify in the background plays on and so runs this timer: no reads then, so Sing rests as with the page gone.
+    // A tick before the background notification stops the timer, or from a page put in a window there: no reads
+    // then, so Sing rests as with the page gone.
     if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) return;
     // The words ten times a second, the lines at every read.
     if (_ticks++ % 3 == 0) [self refresh];
@@ -440,14 +461,14 @@ static CGFloat height(float rms) {
 - (void)explainState {
     NSString *detail = SGSingStatusDetail();
     if (!detail) return;
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Karaoke" message:detail preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Karaoke") message:detail preferredStyle:UIAlertControllerStyleAlert];
     if (SGSingCurrentState() == SGSingStateFailed) {
-        [alert addAction:[UIAlertAction actionWithTitle:@"Try again" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Try again") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
             SGSetSingOn(NO);
             SGSetSingOn(YES);
         }]];
     }
-    [alert addAction:[UIAlertAction actionWithTitle:SGSingCurrentState() == SGSingStateFailed ? @"Cancel" : @"OK" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:SGL(SGSingCurrentState() == SGSingStateFailed ? @"Cancel" : @"OK") style:UIAlertActionStyleCancel handler:nil]];
     [SGTopController() presentViewController:alert animated:YES completion:nil];
 }
 
